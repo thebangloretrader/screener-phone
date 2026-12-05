@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b1f33"><link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png">
+<title>Screener - phone</title>
+<style>
+:root{--bg:#0b1f33;--panel:#10304d;--line:#1d4a70;--text:#dbe9f6;--muted:#8fb0cc;--accent:#38bdf8;--green:#4cc38a;--red:#f2777a}
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:13px system-ui,Segoe UI,Roboto,sans-serif}
+header{position:sticky;top:0;z-index:5;background:var(--panel);border-bottom:1px solid var(--line);padding:6px 8px;padding-top:max(6px,env(safe-area-inset-top))}
+h1{font-size:15px;margin:0 0 4px;display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+h1 small{font-weight:400;color:var(--muted);font-size:11px}h1 small.old{color:var(--red)}
+nav{display:flex;gap:6px;flex-wrap:wrap}
+button,select,input{font:inherit;color:var(--text);background:#0e2a44;border:1px solid var(--line);border-radius:6px;padding:5px 9px}
+button.on{background:var(--accent);color:#04202f;border-color:var(--accent);font-weight:600}
+#bar{display:flex;gap:6px;flex-wrap:wrap;padding:6px 8px;align-items:center}
+.wrap{overflow:auto;max-height:calc(100vh - 130px)}
+table{border-collapse:collapse;width:max-content;min-width:100%}
+th,td{padding:3px 7px;border-bottom:1px solid #153a5a;white-space:nowrap;text-align:right;font-size:12px}
+th.l,td.l{text-align:left}
+thead tr:first-child th{position:sticky;top:0;background:#0c2b47;cursor:pointer;z-index:2;user-select:none}
+thead tr:nth-child(2) th{position:sticky;top:24px;background:#0c2b47;z-index:2;padding:1px 3px}
+thead input{width:100%;min-width:52px;padding:1px 4px;font-size:11px}
+td:first-child,th:first-child{position:sticky;left:0;background:#0c2b47;z-index:1;text-align:left;font-weight:600}
+tbody tr:nth-child(even) td{background:#0d2740}tbody tr:nth-child(even) td:first-child{background:#0d2a44}
+.g{color:var(--green)}.r{color:var(--red)}.chip{padding:2px 7px;font-size:11px}
+#lock{padding:30px 16px;text-align:center}#lock input{width:min(320px,90%);margin:10px 0}#msg{color:var(--muted);padding:4px 8px;min-height:18px}
+</style></head><body>
+<header><h1><span>Screener</span><small id="asof"></small></h1><nav id="tabs"></nav></header>
+<div id="lock" hidden><p>Type your passphrase once. It stays on this phone only.</p><input id="pw" type="password" autocomplete="current-password" placeholder="passphrase"><br><button id="go" class="on">Open</button><p id="lockmsg" class="r"></p></div>
+<div id="bar" hidden></div><div id="msg"></div><div class="wrap" id="wrap" hidden><table><thead><tr id="h"></tr><tr id="f"></tr></thead><tbody id="b"></tbody></table></div>
+<script>
+(function () {
+  var DATA = null, view = null, sortKey = null, sortDir = -1, filt = {}, group = '';
+  var $ = function (id) { return document.getElementById(id); };
+  var KEY = 'screener_snapshot_v1', PW = 'screener_pw_v1';
+  var PCT = /(^|[ _])(pct|%|chg|change)|\bday\b|^[wm]\d+$|vs_qqq|above|1W|1M|3M|6M|12M|profit/i;
+  function esc(s) { return String(s === null || s === undefined ? '' : s).replace(/[&<>"]/g, function (c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+  function b64(s) { var a = atob(s), u = new Uint8Array(a.length); for (var i = 0; i < a.length; i++) u[i] = a.charCodeAt(i); return u; }
+  async function decrypt(box, pass) {
+    var km = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+    var key = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt: b64(box.salt), iterations: box.iter, hash: 'SHA-256' }, km, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    var plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(box.iv) }, key, b64(box.data));
+    var stream = new Blob([plain]).stream().pipeThrough(new DecompressionStream('gzip'));
+    return JSON.parse(await new Response(stream).text());
+  }
+  async function fetchBox() {
+    try { var r = await fetch('data.enc.json?t=' + Date.now(), { cache: 'no-store' }); if (r.ok) { var t = await r.text(); try { localStorage.setItem(KEY, t); } catch (e) {} return JSON.parse(t); } } catch (e) {}
+    var c = null; try { c = localStorage.getItem(KEY); } catch (e) {}
+    return c ? JSON.parse(c) : null;
+  }
+  async function start() {
+    $('msg').textContent = 'Loading ...';
+    var box = await fetchBox();
+    if (!box) { $('msg').textContent = 'No data yet, and this phone is offline.'; return; }
+    var pass = null; try { pass = localStorage.getItem(PW); } catch (e) {}
+    if (pass) { try { DATA = await decrypt(box, pass); } catch (e) { DATA = null; } }
+    if (!DATA) { $('lock').hidden = false; $('msg').textContent = ''; $('go').onclick = async function () { var p = $('pw').value; try { DATA = await decrypt(box, p); try { localStorage.setItem(PW, p); } catch (e) {} $('lock').hidden = true; init(); } catch (e) { $('lockmsg').textContent = 'Wrong passphrase, or the data is damaged.'; } }; return; }
+    init();
+  }
+  function ageText(iso) { var m = Math.round((Date.now() - new Date(iso).getTime()) / 60000); if (isNaN(m)) return ''; return m < 90 ? m + ' min ago' : m < 2880 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' days ago'; }
+  function init() {
+    $('asof').textContent = 'as of ' + DATA.made_at.replace('T', ' ').slice(0, 16) + ' IST (' + ageText(DATA.made_at) + ')';
+    if (Date.now() - new Date(DATA.made_at).getTime() > 36 * 3600 * 1000) $('asof').className = 'old';
+    var tabs = [['holdings', 'Holdings']].concat(Object.keys(DATA.rs || {}).map(function (k) { return ['rs:' + k, DATA.rs[k].title]; }));
+    if (DATA.ustech) tabs.push(['ustech', 'US Tech']);
+    $('tabs').innerHTML = tabs.map(function (t) { return '<button data-t="' + esc(t[0]) + '">' + esc(t[1]) + '</button>'; }).join('');
+    Array.prototype.forEach.call($('tabs').querySelectorAll('button'), function (b) { b.onclick = function () { show(b.getAttribute('data-t')); }; });
+    show('holdings');
+  }
+  function show(t) {
+    Array.prototype.forEach.call($('tabs').querySelectorAll('button'), function (b) { b.className = b.getAttribute('data-t') === t ? 'on' : ''; });
+    filt = {}; group = ''; sortDir = -1;
+    var tb = t === 'holdings' ? DATA.holdings : t === 'ustech' ? DATA.ustech : DATA.rs[t.slice(3)];
+    view = { id: t, columns: tb.columns, rows: tb.rows.slice(), extra: tb };
+    var gi = tb.columns.indexOf('group');
+    sortKey = t === 'holdings' ? tb.columns.indexOf('profit_pct') : Math.max(tb.columns.findIndex(function (c) { return /^(main rs|rs)$/i.test(c); }), 0);
+    var bar = '';
+    if (t === 'holdings' && gi >= 0) {
+      var gs = {}; tb.rows.forEach(function (r) { gs[r[gi]] = (gs[r[gi]] || 0) + 1; });
+      bar = '<button class="chip on" data-g="">All ' + tb.rows.length + '</button>' + Object.keys(gs).map(function (g) { return '<button class="chip" data-g="' + esc(g) + '">' + esc(g) + ' ' + gs[g] + '</button>'; }).join('');
+    }
+    $('bar').innerHTML = bar; $('bar').hidden = !bar;
+    Array.prototype.forEach.call($('bar').querySelectorAll('button'), function (b) { b.onclick = function () { group = b.getAttribute('data-g'); Array.prototype.forEach.call($('bar').querySelectorAll('button'), function (x) { x.className = 'chip' + (x === b ? ' on' : ''); }); draw(); }; });
+    $('msg').textContent = tb.note || ''; $('wrap').hidden = false;
+    head(); draw();
+  }
+  function isNum(v) { return v !== '' && v !== null && v !== undefined && !isNaN(Number(v)); }
+  function head() {
+    var c = view.columns;
+    $('h').innerHTML = c.map(function (n, i) { return '<th data-i="' + i + '" class="' + (i === 0 ? 'l' : '') + '">' + esc(n.replace(/_/g, ' ')) + (i === sortKey ? (sortDir > 0 ? ' ▲' : ' ▼') : '') + '</th>'; }).join('');
+    $('f').innerHTML = c.map(function (n, i) { return '<th><input data-i="' + i + '" placeholder="filter" value="' + esc(filt[i] || '') + '"></th>'; }).join('');
+    Array.prototype.forEach.call($('h').querySelectorAll('th'), function (th) { th.onclick = function () { var i = Number(th.getAttribute('data-i')); sortDir = i === sortKey ? -sortDir : -1; sortKey = i; head(); draw(); }; });
+    Array.prototype.forEach.call($('f').querySelectorAll('input'), function (el) { el.oninput = function () { filt[el.getAttribute('data-i')] = el.value; draw(); }; });
+  }
+  function draw() {
+    var gi = view.columns.indexOf('group');
+    var rows = view.rows.filter(function (r) {
+      if (group && gi >= 0 && r[gi] !== group) return false;
+      for (var i in filt) { if (filt[i] && String(r[i] === null ? '' : r[i]).toLowerCase().indexOf(filt[i].toLowerCase()) < 0) return false; }
+      return true;
+    });
+    rows.sort(function (a, b) { var x = a[sortKey], y = b[sortKey]; var bx = x === '' || x === null || x === undefined, by = y === '' || y === null || y === undefined; if (bx && by) return 0; if (bx) return 1; if (by) return -1; if (isNum(x) && isNum(y)) return (Number(x) - Number(y)) * sortDir; return String(x).localeCompare(String(y)) * sortDir; });
+    var cols = view.columns, pctCol = cols.map(function (c) { return PCT.test(c); });
+    $('b').innerHTML = rows.slice(0, 3000).map(function (r) {
+      return '<tr>' + r.map(function (v, i) {
+        var cls = i === 0 ? 'l' : '', s = v;
+        if (pctCol[i] && isNum(v)) { var n = Number(v); cls += n > 0 ? ' g' : n < 0 ? ' r' : ''; s = (n > 0 ? '+' : '') + n.toFixed(2); }
+        return '<td class="' + cls + '">' + esc(s) + '</td>';
+      }).join('') + '</tr>';
+    }).join('') || '<tr><td colspan="' + cols.length + '">Nothing matches.</td></tr>';
+    $('msg').textContent = (view.extra.note || '') + (view.extra.note ? '  ' : '') + rows.length + ' of ' + view.rows.length + ' rows';
+  }
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () {});
+  start();
+})();
+</script></body></html>
